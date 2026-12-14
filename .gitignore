@@ -4,6 +4,3 @@ __pycache__/
 
 models/*.keras
 models/*.ipynb
-
-experiments/
-.pytest_cache/

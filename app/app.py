@@ -1,23 +1,9 @@
 
-import sys
-from pathlib import Path
-
 import streamlit as st
+import tensorflow as tf
+import numpy as np
 from PIL import Image
-
-APP_DIR = Path(__file__).resolve().parent
-if str(APP_DIR) not in sys.path:
-    sys.path.insert(0, str(APP_DIR))
-
-from lab_b_ui import render_image_damage_lab
-from model_service import (
-    CNN_WEIGHT,
-    RESNET_WEIGHT,
-    VGG_WEIGHT,
-    load_models_from_disk,
-    predict,
-    result_from_probability,
-)
+from pathlib import Path
 
 
 # ============================================================
@@ -28,8 +14,20 @@ st.set_page_config(
     page_title="AI Image Detector",
     page_icon="🔍",
     layout="wide",
-    initial_sidebar_state="expanded",
+    initial_sidebar_state="collapsed",
 )
+
+BASE_DIR = Path(__file__).resolve().parent.parent
+MODEL_DIR = BASE_DIR / "models"
+
+CNN_PATH = MODEL_DIR / "CustomCNN.keras"
+VGG_PATH = MODEL_DIR / "VGG16_transfer_best.keras"
+RESNET_PATH = MODEL_DIR / "ResNet50_transfer_best.keras"
+
+# Same ensemble weights used in the notebook
+CNN_WEIGHT = 0.20
+VGG_WEIGHT = 0.30
+RESNET_WEIGHT = 0.50
 
 
 # ============================================================
@@ -161,7 +159,81 @@ st.markdown(
 
 @st.cache_resource(show_spinner="Loading AI models...")
 def load_models():
-    return load_models_from_disk()
+    missing = [
+        str(path)
+        for path in [CNN_PATH, VGG_PATH, RESNET_PATH]
+        if not path.exists()
+    ]
+
+    if missing:
+        raise FileNotFoundError(
+            "Missing model file(s):\n" + "\n".join(missing)
+        )
+
+    cnn = tf.keras.models.load_model(CNN_PATH, compile=False)
+    vgg = tf.keras.models.load_model(VGG_PATH, compile=False)
+    resnet = tf.keras.models.load_model(RESNET_PATH, compile=False)
+
+    return cnn, vgg, resnet
+
+
+# ============================================================
+# Preprocessing
+# ============================================================
+
+def preprocess_image(image: Image.Image):
+    image = image.convert("RGB")
+    image = image.resize((224, 224))
+
+    array = np.asarray(image, dtype=np.float32) / 255.0
+    array = np.expand_dims(array, axis=0)
+
+    return array
+
+
+# ============================================================
+# Prediction
+# ============================================================
+
+def predict(image, cnn, vgg, resnet):
+    x = preprocess_image(image)
+
+    cnn_prob = float(cnn.predict(x, verbose=0)[0][0])
+    vgg_prob = float(vgg.predict(x, verbose=0)[0][0])
+    resnet_prob = float(resnet.predict(x, verbose=0)[0][0])
+
+    ensemble_prob = (
+        CNN_WEIGHT * cnn_prob
+        + VGG_WEIGHT * vgg_prob
+        + RESNET_WEIGHT * resnet_prob
+    )
+
+    return cnn_prob, vgg_prob, resnet_prob, ensemble_prob
+
+
+def result_from_probability(probability):
+    if probability >= 0.5:
+        return "FAKE", probability * 100.0
+
+    return "REAL", (1.0 - probability) * 100.0
+
+
+# ============================================================
+# Header
+# ============================================================
+
+st.markdown(
+    """
+    <div class="hero">
+        <h1>🔍 AI Image Detector</h1>
+        <p>
+            Detect whether an image is real or AI-generated using
+            three deep learning models and a weighted ensemble.
+        </p>
+    </div>
+    """,
+    unsafe_allow_html=True,
+)
 
 
 # ============================================================
@@ -185,15 +257,6 @@ except Exception as error:
 # ============================================================
 
 with st.sidebar:
-    st.header("Navigation")
-    active_page = st.radio(
-        "Select workspace",
-        options=["AI Image Detector", "Image Damage Lab"],
-        index=0,
-        key="app_navigation_page",
-    )
-
-    st.divider()
     st.header("Model Setup")
 
     st.write("**Ensemble weights**")
@@ -207,29 +270,6 @@ with st.sidebar:
     st.caption("Input size: 224 × 224")
     st.caption("Three-model weighted ensemble")
     st.caption("Inference only — no training")
-
-
-if active_page == "Image Damage Lab":
-    render_image_damage_lab(cnn_model, vgg_model, resnet_model)
-    st.stop()
-
-
-# ============================================================
-# Header
-# ============================================================
-
-st.markdown(
-    """
-    <div class="hero">
-        <h1>🔍 AI Image Detector</h1>
-        <p>
-            Detect whether an image is real or AI-generated using
-            three deep learning models and a weighted ensemble.
-        </p>
-    </div>
-    """,
-    unsafe_allow_html=True,
-)
 
 
 # ============================================================
