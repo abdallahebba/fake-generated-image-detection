@@ -1,9 +1,27 @@
+import sys
+from pathlib import Path
+
+BASE_DIR = Path(__file__).resolve().parent.parent
+if str(BASE_DIR) not in sys.path:
+    sys.path.insert(0, str(BASE_DIR))
 
 import streamlit as st
-import tensorflow as tf
-import numpy as np
-from PIL import Image
-from pathlib import Path
+
+from app.lab_b_ui import render_image_damage_lab
+from app.model_service import (
+    CNN_PATH,
+    CNN_WEIGHT,
+    MODEL_DIR,
+    RESNET_PATH,
+    RESNET_WEIGHT,
+    VGG_PATH,
+    VGG_WEIGHT,
+    load_keras_models,
+    predict_raw,
+    preprocess_image,
+    result_from_probability,
+    validate_and_open_image,
+)
 
 
 # ============================================================
@@ -16,18 +34,6 @@ st.set_page_config(
     layout="wide",
     initial_sidebar_state="collapsed",
 )
-
-BASE_DIR = Path(__file__).resolve().parent.parent
-MODEL_DIR = BASE_DIR / "models"
-
-CNN_PATH = MODEL_DIR / "CustomCNN.keras"
-VGG_PATH = MODEL_DIR / "VGG16_transfer_best.keras"
-RESNET_PATH = MODEL_DIR / "ResNet50_transfer_best.keras"
-
-# Same ensemble weights used in the notebook
-CNN_WEIGHT = 0.20
-VGG_WEIGHT = 0.30
-RESNET_WEIGHT = 0.50
 
 
 # ============================================================
@@ -154,68 +160,164 @@ st.markdown(
 
 
 # ============================================================
-# Model Loading
+# Model Loading & Inference Wrappers (Preserved)
 # ============================================================
 
 @st.cache_resource(show_spinner="Loading AI models...")
 def load_models():
-    missing = [
-        str(path)
-        for path in [CNN_PATH, VGG_PATH, RESNET_PATH]
-        if not path.exists()
-    ]
+    return load_keras_models(CNN_PATH, VGG_PATH, RESNET_PATH)
 
-    if missing:
-        raise FileNotFoundError(
-            "Missing model file(s):\n" + "\n".join(missing)
-        )
-
-    cnn = tf.keras.models.load_model(CNN_PATH, compile=False)
-    vgg = tf.keras.models.load_model(VGG_PATH, compile=False)
-    resnet = tf.keras.models.load_model(RESNET_PATH, compile=False)
-
-    return cnn, vgg, resnet
-
-
-# ============================================================
-# Preprocessing
-# ============================================================
-
-def preprocess_image(image: Image.Image):
-    image = image.convert("RGB")
-    image = image.resize((224, 224))
-
-    array = np.asarray(image, dtype=np.float32) / 255.0
-    array = np.expand_dims(array, axis=0)
-
-    return array
-
-
-# ============================================================
-# Prediction
-# ============================================================
 
 def predict(image, cnn, vgg, resnet):
-    x = preprocess_image(image)
+    return predict_raw(image, cnn, vgg, resnet)
 
-    cnn_prob = float(cnn.predict(x, verbose=0)[0][0])
-    vgg_prob = float(vgg.predict(x, verbose=0)[0][0])
-    resnet_prob = float(resnet.predict(x, verbose=0)[0][0])
 
-    ensemble_prob = (
-        CNN_WEIGHT * cnn_prob
-        + VGG_WEIGHT * vgg_prob
-        + RESNET_WEIGHT * resnet_prob
+# ============================================================
+# Original AI Detector Page (Preserved)
+# ============================================================
+
+def render_ai_detector(cnn_model, vgg_model, resnet_model) -> None:
+    uploaded_file = st.file_uploader(
+        "Upload an image to analyze",
+        type=["jpg", "jpeg", "png", "webp"],
+        help="Supported formats: JPG, JPEG, PNG and WEBP",
     )
 
-    return cnn_prob, vgg_prob, resnet_prob, ensemble_prob
+    if uploaded_file is None:
+        st.info("👆 Upload an image above to start the analysis.")
+        return
 
+    try:
+        image = validate_and_open_image(uploaded_file)
+    except ValueError as error:
+        st.error(str(error))
+        return
 
-def result_from_probability(probability):
-    if probability >= 0.5:
-        return "FAKE", probability * 100.0
+    left, right = st.columns([1, 1], gap="large")
 
-    return "REAL", (1.0 - probability) * 100.0
+    with left:
+        st.subheader("Uploaded Image")
+        st.image(image, use_container_width=True)
+        st.caption(
+            f"{image.width} × {image.height} pixels • {uploaded_file.name}"
+        )
+
+    with right:
+        st.subheader("Detection")
+
+        analyze = st.button(
+            "🔍 Analyze Image",
+            type="primary",
+            use_container_width=True,
+        )
+
+        if not analyze:
+            st.info("Click **Analyze Image** to run all three models.")
+            return
+
+        with st.spinner("Analyzing image..."):
+            try:
+                (
+                    cnn_prob,
+                    vgg_prob,
+                    resnet_prob,
+                    ensemble_prob,
+                ) = predict(
+                    image,
+                    cnn_model,
+                    vgg_model,
+                    resnet_model,
+                )
+            except Exception as error:
+                st.error("Prediction failed.")
+                st.code(str(error))
+                return
+
+        cnn_label, cnn_conf = result_from_probability(cnn_prob)
+        vgg_label, vgg_conf = result_from_probability(vgg_prob)
+        resnet_label, resnet_conf = result_from_probability(resnet_prob)
+        ensemble_label, ensemble_conf = result_from_probability(ensemble_prob)
+
+        st.subheader("🏆 Final Result")
+
+        if ensemble_label == "REAL":
+            st.markdown(
+                f"""
+                <div class="result-box real-box">
+                    <p class="result-label">✅ REAL</p>
+                    <p class="confidence">
+                        Confidence: <strong>{ensemble_conf:.2f}%</strong>
+                    </p>
+                </div>
+                """,
+                unsafe_allow_html=True,
+            )
+        else:
+            st.markdown(
+                f"""
+                <div class="result-box fake-box">
+                    <p class="result-label">⚠️ FAKE / AI-GENERATED</p>
+                    <p class="confidence">
+                        Confidence: <strong>{ensemble_conf:.2f}%</strong>
+                    </p>
+                </div>
+                """,
+                unsafe_allow_html=True,
+            )
+
+    st.divider()
+    st.subheader("Individual Model Predictions")
+
+    col1, col2, col3 = st.columns(3)
+
+    with col1:
+        st.metric(
+            "Custom CNN",
+            cnn_label,
+            f"{cnn_conf:.2f}% confidence",
+        )
+
+    with col2:
+        st.metric(
+            "VGG16",
+            vgg_label,
+            f"{vgg_conf:.2f}% confidence",
+        )
+
+    with col3:
+        st.metric(
+            "ResNet50",
+            resnet_label,
+            f"{resnet_conf:.2f}% confidence",
+        )
+
+    st.divider()
+    st.subheader("Ensemble Decision")
+
+    ensemble_col1, ensemble_col2 = st.columns([1, 1])
+
+    with ensemble_col1:
+        st.write("**Model contribution**")
+        st.write(f"Custom CNN — {CNN_WEIGHT:.0%}")
+        st.progress(CNN_WEIGHT)
+
+        st.write(f"VGG16 — {VGG_WEIGHT:.0%}")
+        st.progress(VGG_WEIGHT)
+
+        st.write(f"ResNet50 — {RESNET_WEIGHT:.0%}")
+        st.progress(RESNET_WEIGHT)
+
+    with ensemble_col2:
+        st.write("**Final ensemble confidence**")
+        st.progress(min(int(round(ensemble_conf)), 100))
+
+        st.write(f"Prediction: **{ensemble_label}**")
+        st.write(f"Confidence: **{ensemble_conf:.2f}%**")
+
+        st.caption(
+            "The final decision is calculated from the weighted "
+            "FAKE probabilities of the three models."
+        )
 
 
 # ============================================================
@@ -228,7 +330,8 @@ st.markdown(
         <h1>🔍 AI Image Detector</h1>
         <p>
             Detect whether an image is real or AI-generated using
-            three deep learning models and a weighted ensemble.
+            three deep learning models and a weighted ensemble, or test
+            single-image distortion sensitivity in the Image Damage Lab.
         </p>
     </div>
     """,
@@ -273,167 +376,18 @@ with st.sidebar:
 
 
 # ============================================================
-# Upload
+# Navigation Tabs
 # ============================================================
 
-uploaded_file = st.file_uploader(
-    "Upload an image to analyze",
-    type=["jpg", "jpeg", "png", "webp"],
-    help="Supported formats: JPG, JPEG, PNG and WEBP",
+detector_tab, damage_lab_tab = st.tabs(
+    ["🔍 AI Image Detector", "🧪 Image Damage Lab"]
 )
 
+with detector_tab:
+    render_ai_detector(cnn_model, vgg_model, resnet_model)
 
-if uploaded_file is None:
-    st.info("👆 Upload an image above to start the analysis.")
-    st.stop()
-
-
-image = Image.open(uploaded_file).convert("RGB")
-
-
-# ============================================================
-# Image Preview + Analyze
-# ============================================================
-
-left, right = st.columns([1, 1], gap="large")
-
-with left:
-    st.subheader("Uploaded Image")
-    st.image(image, use_container_width=True)
-    st.caption(
-        f"{image.width} × {image.height} pixels • {uploaded_file.name}"
-    )
-
-with right:
-    st.subheader("Detection")
-
-    analyze = st.button(
-        "🔍 Analyze Image",
-        type="primary",
-        use_container_width=True,
-    )
-
-    if not analyze:
-        st.info("Click **Analyze Image** to run all three models.")
-        st.stop()
-
-    with st.spinner("Analyzing image..."):
-        try:
-            (
-                cnn_prob,
-                vgg_prob,
-                resnet_prob,
-                ensemble_prob,
-            ) = predict(
-                image,
-                cnn_model,
-                vgg_model,
-                resnet_model,
-            )
-        except Exception as error:
-            st.error("Prediction failed.")
-            st.code(str(error))
-            st.stop()
-
-    cnn_label, cnn_conf = result_from_probability(cnn_prob)
-    vgg_label, vgg_conf = result_from_probability(vgg_prob)
-    resnet_label, resnet_conf = result_from_probability(resnet_prob)
-    ensemble_label, ensemble_conf = result_from_probability(ensemble_prob)
-
-    # --------------------------------------------------------
-    # Final Ensemble Result
-    # --------------------------------------------------------
-
-    st.subheader("🏆 Final Result")
-
-    if ensemble_label == "REAL":
-        st.markdown(
-            f"""
-            <div class="result-box real-box">
-                <p class="result-label">✅ REAL</p>
-                <p class="confidence">
-                    Confidence: <strong>{ensemble_conf:.2f}%</strong>
-                </p>
-            </div>
-            """,
-            unsafe_allow_html=True,
-        )
-    else:
-        st.markdown(
-            f"""
-            <div class="result-box fake-box">
-                <p class="result-label">⚠️ FAKE / AI-GENERATED</p>
-                <p class="confidence">
-                    Confidence: <strong>{ensemble_conf:.2f}%</strong>
-                </p>
-            </div>
-            """,
-            unsafe_allow_html=True,
-        )
-
-
-# ============================================================
-# Model Results
-# ============================================================
-
-st.divider()
-st.subheader("Individual Model Predictions")
-
-col1, col2, col3 = st.columns(3)
-
-with col1:
-    st.metric(
-        "Custom CNN",
-        cnn_label,
-        f"{cnn_conf:.2f}% confidence",
-    )
-
-with col2:
-    st.metric(
-        "VGG16",
-        vgg_label,
-        f"{vgg_conf:.2f}% confidence",
-    )
-
-with col3:
-    st.metric(
-        "ResNet50",
-        resnet_label,
-        f"{resnet_conf:.2f}% confidence",
-    )
-
-
-# ============================================================
-# Ensemble Details
-# ============================================================
-
-st.divider()
-st.subheader("Ensemble Decision")
-
-ensemble_col1, ensemble_col2 = st.columns([1, 1])
-
-with ensemble_col1:
-    st.write("**Model contribution**")
-    st.write(f"Custom CNN — {CNN_WEIGHT:.0%}")
-    st.progress(CNN_WEIGHT)
-
-    st.write(f"VGG16 — {VGG_WEIGHT:.0%}")
-    st.progress(VGG_WEIGHT)
-
-    st.write(f"ResNet50 — {RESNET_WEIGHT:.0%}")
-    st.progress(RESNET_WEIGHT)
-
-with ensemble_col2:
-    st.write("**Final ensemble confidence**")
-    st.progress(min(int(round(ensemble_conf)), 100))
-
-    st.write(f"Prediction: **{ensemble_label}**")
-    st.write(f"Confidence: **{ensemble_conf:.2f}%**")
-
-    st.caption(
-        "The final decision is calculated from the weighted "
-        "FAKE probabilities of the three models."
-    )
+with damage_lab_tab:
+    render_image_damage_lab(cnn_model, vgg_model, resnet_model)
 
 
 # ============================================================
@@ -444,5 +398,5 @@ st.divider()
 
 st.caption(
     "AI Image Detector • Custom CNN + VGG16 + ResNet50 • "
-    "Weighted Ensemble"
+    "Weighted Ensemble • Single-Image Damage Lab"
 )

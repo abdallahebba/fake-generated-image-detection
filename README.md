@@ -86,3 +86,51 @@ Ensemble Probability =
     0.20 × CNN Probability
   + 0.30 × VGG16 Probability
   + 0.50 × ResNet50 Probability
+```
+
+---
+
+## 🧪 Lab B – Single Image Damage Lab
+
+In addition to the standard **AI Image Detector** tab, the Streamlit application includes the **Image Damage Lab** for interactive single-image experimentation. You upload **one image**, apply OpenCV image distortions in memory, and observe how the existing three-model ensemble responds to each modified version compared with the unmodified original baseline.
+
+### Workflow
+
+1. **Upload One Image**: Open the **Image Damage Lab** tab and upload a single `JPG`, `JPEG`, `PNG`, or `WEBP` image. Corrupted or unreadable files are rejected automatically. Optionally select a reference ground-truth label (`REAL` or `FAKE`) for that single image.
+2. **Select Transformations & Parameters**: The **Original Image** is always included as the baseline. Use the checkboxes and parameter sliders to configure any combination of the OpenCV transformations:
+   - **Original Image** — Unmodified baseline.
+   - **Gaussian Blur** — Configurable odd kernel size (`3` to `21`).
+   - **Median Blur** — Configurable odd kernel size (`3` to `15`).
+   - **Gaussian Noise** — Configurable noise intensity (`sigma`, `5` to `75`).
+   - **JPEG Compression** — In-memory JPEG re-encoding at configurable quality (`5` to `95`).
+   - **Image Downscaling** — Downscales resolution by a configurable ratio (`0.10` to `0.90`) and restores original dimensions.
+   - **Brightness Adjustment** — Multiplicative brightness factor (`0.30` to `2.00`).
+   - **Center Crop and Resize** — Crops the center percentage (`30%` to `95%`) and resizes back to original dimensions.
+3. **Run the Experiment**: Click **Run Damage Experiment**. All transformations are generated in memory without altering your uploaded image or saving image copies to disk, and each version runs through the exact same `224 × 224` preprocessing and `0.20 / 0.30 / 0.50` weighted ensemble.
+4. **Interpret Prediction Changes**:
+   - **Visual Comparison Gallery**: Inspect every image side by side with its predicted class (`REAL` / `FAKE`), confidence percentage, `REAL` and `FAKE` probabilities, inference time, and a clear badge indicating whether the prediction **flipped** or stayed **unchanged** relative to the original image.
+   - **Comparison Dashboard**: Review the prediction change summary, comparison table, Confidence Comparison chart, `REAL` vs `FAKE` Probability chart (with 50% decision threshold), and Inference Time chart.
+5. **Export Results**: Click **Download CSV Report** or **Download JSON Report** to save the experiment metadata and per-transformation prediction metrics.
+
+---
+
+## ▶️ Running the Application & Tests
+
+Install dependencies:
+
+```bash
+pip install -r requirements.txt
+```
+
+Launch the Streamlit application:
+
+```bash
+streamlit run app/app.py
+```
+
+Run the test suite:
+
+```bash
+pytest -v
+```
+
